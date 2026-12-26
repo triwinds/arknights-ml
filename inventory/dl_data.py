@@ -1,8 +1,11 @@
 import hashlib
 import json
 import os
+from collections import Counter
 from functools import lru_cache
 
+import cv2
+import numpy as np
 from github import Github
 
 from event_util import handle_special_item
@@ -90,14 +93,20 @@ def download_icons():
     update_flag = False
     gh_item_files = list_item_dir()
     icon_id_map = get_icon_id_map()
+    supply_names = Counter(item['name'] for item in items if item['itemType'] == 'AP_SUPPLY')
     for content_file in gh_item_files:
         icon_id = content_file.name[:-4]
         tmp_list = icon_id_map.get(icon_id, [])
-        # if icon_id == 'randomMaterial_1':
-        #     tmp_list = [tmp_list[-1]]
         for item_info in tmp_list:
-            # print(icon_id, item_info)
-            if save_item(item_info['name'], content_file.download_url):
+            name = item_info['name']
+            if item_info['itemType'] == 'AP_SUPPLY':
+                # Annual supplies can share a name but have distinct icons.
+                # Recheck files previously cached via the name-based lookup.
+                saved = save_img(item_info['itemId'], name, content_file.download_url,
+                                 refresh=supply_names[name] > 1)
+            else:
+                saved = save_item(name, content_file.download_url)
+            if saved:
                 update_flag = True
     return update_flag
 
@@ -141,7 +150,7 @@ def save_item(item_name, img_url):
     return save_img(item_id, item_name, img_url)
 
 
-def save_img(item_id, item_name, img_url):
+def save_img(item_id, item_name, img_url, refresh=False):
     if img_url == '':
         print(f'skip {item_name}, img_url: {img_url}')
         return False
@@ -152,7 +161,7 @@ def save_img(item_id, item_name, img_url):
     os.makedirs(dirpath, exist_ok=True)
     safe_item_name = sanitize_item_filename(item_name)
     filepath = os.path.join(dirpath, f'{safe_item_name}.png')
-    if os.path.exists(filepath):
+    if not refresh and os.path.exists(filepath):
         return False
     print(f'downloading {item_id}/{item_name} ...')
     if safe_item_name != item_name:
@@ -162,8 +171,16 @@ def save_img(item_id, item_name, img_url):
     while rc <= 3:
         try:
             resp = request_get(img_url)
+            resp.raise_for_status()
+            data = resp.content
+            if not data or cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) is None:
+                raise ValueError(f'Invalid image from {img_url}')
+            if os.path.exists(filepath):
+                with open(filepath, 'rb') as f:
+                    if f.read() == data:
+                        return False
             with open(filepath, 'wb') as f:
-                f.write(resp.content)
+                f.write(data)
             return True
         except Exception as e:
             print(e)
